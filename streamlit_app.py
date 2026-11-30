@@ -82,32 +82,41 @@ def carregar_dados(pasta, versao):
     return pedidos, itens, pagamentos
 
 
+def data_pascoa(ano):
+    """Calcula a data da Páscoa no calendário gregoriano."""
+    a = ano % 19
+    b = ano // 100
+    c = ano % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    mes = (h + l - 7 * m + 114) // 31
+    dia = (h + l - 7 * m + 114) % 31 + 1
+    return date(ano, mes, dia)
+
+
 def datas_comemorativas(ano):
     primeiro_maio = date(ano, 5, 1)
     dia_das_maes = primeiro_maio + timedelta(days=(6 - primeiro_maio.weekday()) % 7 + 7)
+    primeiro_agosto = date(ano, 8, 1)
+    dia_dos_pais = primeiro_agosto + timedelta(days=(6 - primeiro_agosto.weekday()) % 7 + 7)
     return {
         "Dia das Mães": dia_das_maes, "Dia dos Namorados": date(ano, 6, 12),
-        "Natal": date(ano, 12, 25),
+        "Dia dos Pais": dia_dos_pais, "Páscoa": data_pascoa(ano),
     }
-
-
-def filtrar_por_ano(pedidos, ano, minimo, maximo):
-    inicio, fim = minimo, maximo
-    if ano != "Todos os anos":
-        inicio = max(minimo, date(int(ano), 1, 1))
-        fim = min(maximo, date(int(ano), 12, 31))
-    filtrados = pedidos.loc[
-        pedidos["dia_compra"].between(pd.Timestamp(inicio), pd.Timestamp(fim))
-    ]
-    return filtrados, inicio, fim
 
 
 def mostrar_sazonalidade(pedidos, inicio, fim):
     st.subheader("Demanda perto de datas comemorativas")
     festa = st.selectbox("Data comemorativa", list(datas_comemorativas(inicio.year)))
     janelas = []
-    janelas_incompletas = []
-    for ano in range(max(inicio.year, 2017), fim.year + 1):
+    for ano in range(inicio.year, fim.year + 1):
         dia = datas_comemorativas(ano)[festa]
         primeiro, ultimo = dia - timedelta(days=14), dia + timedelta(days=7)
         if inicio <= primeiro and ultimo <= fim:
@@ -117,14 +126,9 @@ def mostrar_sazonalidade(pedidos, inicio, fim):
                 "dia_relativo": (dias - pd.Timestamp(dia)).days,
                 "pedidos": volume.to_numpy(), "ano": str(ano),
             }))
-        else:
-            janelas_incompletas.append(ano)
     if not janelas:
         st.info("Os dados deste recorte não cobrem a janela completa da data comemorativa.")
         return
-    if janelas_incompletas:
-        anos = ", ".join(map(str, janelas_incompletas))
-        st.caption(f"Janela completa não disponível para: {anos}.")
     dados = pd.concat(janelas, ignore_index=True)
     linha = alt.Chart(dados).mark_line(point=True).encode(
         x=alt.X("dia_relativo:Q", title="Dias em relação à data comemorativa", axis=alt.Axis(tickMinStep=1)),
@@ -220,29 +224,46 @@ def mostrar_entregas(pedidos):
     prazos = pedidos["prazo_dias"].dropna()
     if not prazos.empty:
         st.subheader("Distribuição dos prazos de entrega")
-        intervalos = pd.cut(prazos, bins=35).value_counts(sort=False)
-        histograma = pd.DataFrame({
-            "inicio_faixa": [max(0, faixa.left) for faixa in intervalos.index],
-            "fim_faixa": [faixa.right for faixa in intervalos.index],
-            "pedidos": intervalos.to_numpy(),
-        })
-        exibir_grafico(alt.Chart(histograma).mark_bar(color=CORES[0]).encode(
-            x=alt.X("inicio_faixa:Q", bin="binned", title="Dias entre compra e entrega"),
-            x2="fim_faixa:Q", y=alt.Y("pedidos:Q", title="Pedidos"),
-            tooltip=[alt.Tooltip("inicio_faixa:Q", title="Dias (início da faixa)"),
-                     alt.Tooltip("fim_faixa:Q", title="Dias (fim da faixa)"),
-                     alt.Tooltip("pedidos:Q", title="Pedidos", format=",.0f")],
-        ).properties(height=250))
-        st.caption("Os prazos extremos foram mantidos.")
+        prazos_exibidos = prazos.loc[prazos.between(0, 100)]
+        if prazos_exibidos.empty:
+            st.info("Não há prazos entre 0 e 100 dias neste recorte.")
+        else:
+            limites = [100 * indice / 35 for indice in range(36)]
+            intervalos = pd.cut(
+                prazos_exibidos, bins=limites, include_lowest=True,
+            ).value_counts(sort=False)
+            histograma = pd.DataFrame({
+                "inicio_faixa": [max(0, faixa.left) for faixa in intervalos.index],
+                "fim_faixa": [faixa.right for faixa in intervalos.index],
+                "pedidos": intervalos.to_numpy(),
+            })
+            exibir_grafico(alt.Chart(histograma).mark_bar(color=CORES[0]).encode(
+                x=alt.X(
+                    "inicio_faixa:Q", bin="binned", title="Dias entre compra e entrega",
+                    scale=alt.Scale(domain=[0, 100]),
+                ),
+                x2="fim_faixa:Q", y=alt.Y("pedidos:Q", title="Pedidos"),
+                tooltip=[alt.Tooltip("inicio_faixa:Q", title="Dias (início da faixa)"),
+                         alt.Tooltip("fim_faixa:Q", title="Dias (fim da faixa)"),
+                         alt.Tooltip("pedidos:Q", title="Pedidos", format=",.0f")],
+            ).properties(height=250))
+            st.caption("O gráfico exibe prazos de 0 a 100 dias; valores fora desse intervalo não são mostrados.")
 
 
 def mostrar_clientes(pedidos, pagamentos):
     st.subheader("De onde vêm os pedidos e como são pagos?")
     compras = pedidos.groupby("id_cliente_unico")["id_pedido"].nunique()
-    a, b, c = st.columns(3)
+    registros = pagamentos.assign(
+        meio=pagamentos["tipo_pagamento"].map(MEIOS).fillna(pagamentos["tipo_pagamento"]),
+    )
+    parcelas = pd.to_numeric(registros["quantidade_parcelas"], errors="coerce")
+    cartao = registros["tipo_pagamento"].eq("credit_card") & parcelas.ge(1)
+    percentual_parcelado = percentual(parcelas[cartao].gt(1).mean()) if cartao.any() else "—"
+    a, b, c, d = st.columns(4)
     a.metric("Clientes únicos", numero(len(compras)))
     b.metric("Clientes com recompra no recorte", numero(compras.gt(1).sum()))
     c.metric("Taxa de recompra no recorte", percentual(compras.gt(1).mean()))
+    d.metric("Registros de crédito em 2 ou mais parcelas", percentual_parcelado)
     st.caption("Recompra significa dois ou mais pedidos entregues do mesmo cliente no período exibido.")
     geografia, meios = st.columns(2)
     with geografia:
@@ -255,22 +276,19 @@ def mostrar_clientes(pedidos, pagamentos):
         if destinos.empty:
             st.info("Sem destino registrado para este recorte.")
         else:
-            exibir_grafico(barras(destinos, "destino", "pedidos", "Pedidos entregues"))
+            exibir_grafico(
+                barras(destinos, "destino", "pedidos", "Pedidos entregues").properties(height=290)
+            )
     with meios:
         st.markdown("**Pedidos por meio de pagamento**")
-        registros = pagamentos.assign(
-            meio=pagamentos["tipo_pagamento"].map(MEIOS).fillna(pagamentos["tipo_pagamento"]),
-        )
         uso = registros.groupby("meio")["id_pedido"].nunique().reset_index(name="pedidos")
         if uso.empty:
             st.info("Sem registros de pagamento neste recorte.")
         else:
-            exibir_grafico(barras(uso, "meio", "pedidos", "Pedidos com esse meio"))
+            exibir_grafico(
+                barras(uso, "meio", "pedidos", "Pedidos com esse meio").properties(height=290)
+            )
             st.caption("Um pedido que usou dois meios aparece uma vez em cada meio.")
-            parcelas = pd.to_numeric(registros["quantidade_parcelas"], errors="coerce")
-            cartao = registros["tipo_pagamento"].eq("credit_card") & parcelas.ge(1)
-            if cartao.any():
-                st.metric("Registros de crédito em 2 ou mais parcelas", percentual(parcelas[cartao].gt(1).mean()))
 
 
 st.title("Jhullymaison")
@@ -287,58 +305,34 @@ entregues = todos_pedidos.loc[todos_pedidos["status_pedido"].eq("delivered")]
 minimo = entregues["dia_compra"].min().date()
 maximo = entregues["dia_compra"].max().date()
 anos_disponiveis = sorted(entregues["dia_compra"].dt.year.dropna().unique().astype(int))
-anos_sazonalidade = [ano for ano in (2017, 2018) if ano in anos_disponiveis]
 ufs_disponiveis = sorted(entregues["uf_cliente"].dropna().unique())
-ufs = st.multiselect("UF do cliente", ufs_disponiveis, placeholder="Todas as UFs")
+campo_ano, campo_uf = st.columns(2)
+with campo_ano:
+    ano = st.selectbox("Ano da compra", ["Todos os anos", *anos_disponiveis])
+with campo_uf:
+    ufs = st.multiselect("UF do cliente", ufs_disponiveis, placeholder="Todas as UFs")
+inicio, fim = minimo, maximo
+if ano != "Todos os anos":
+    inicio = max(minimo, date(int(ano), 1, 1))
+    fim = min(maximo, date(int(ano), 12, 31))
+pedidos = entregues.loc[entregues["dia_compra"].between(pd.Timestamp(inicio), pd.Timestamp(fim))]
 if ufs:
-    entregues = entregues.loc[entregues["uf_cliente"].isin(ufs)]
-vendas, produtos, entrega, clientes = st.tabs([
-    "Vendas e sazonalidade", "Produtos", "Entregas e satisfação", "Clientes e pagamentos",
-])
-with vendas:
-    ano_vendas = st.selectbox(
-        "Ano da compra", ["Todos os anos", *anos_sazonalidade], key="ano_vendas",
-    )
-    minimo_sazonalidade = max(minimo, date(2017, 1, 1))
-    pedidos_vendas, inicio_vendas, fim_vendas = filtrar_por_ano(
-        entregues, ano_vendas, minimo_sazonalidade, maximo,
-    )
-    if pedidos_vendas.empty:
-        st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
-    else:
-        mostrar_vendas(pedidos_vendas, inicio_vendas, fim_vendas)
-with produtos:
-    ano_produtos = st.selectbox(
-        "Ano da compra", ["Todos os anos", *anos_disponiveis], key="ano_produtos",
-    )
-    pedidos_produtos, _, _ = filtrar_por_ano(entregues, ano_produtos, minimo, maximo)
-    if pedidos_produtos.empty:
-        st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
-    else:
-        ids = pedidos_produtos["id_pedido"]
+    pedidos = pedidos.loc[pedidos["uf_cliente"].isin(ufs)]
+if pedidos.empty:
+    st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
+else:
+    ids = pedidos["id_pedido"]
+    vendas, produtos, entrega, clientes = st.tabs([
+        "Vendas e sazonalidade", "Produtos", "Entregas e satisfação", "Clientes e pagamentos",
+    ])
+    with vendas:
+        mostrar_vendas(pedidos, inicio, fim)
+    with produtos:
         mostrar_produtos(todos_itens.loc[todos_itens["id_pedido"].isin(ids)])
-with entrega:
-    ano_entregas = st.selectbox(
-        "Ano da compra", ["Todos os anos", *anos_disponiveis], key="ano_entregas",
-    )
-    pedidos_entregas, _, _ = filtrar_por_ano(entregues, ano_entregas, minimo, maximo)
-    if pedidos_entregas.empty:
-        st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
-    else:
-        mostrar_entregas(pedidos_entregas)
-with clientes:
-    ano_clientes = st.selectbox(
-        "Ano da compra", ["Todos os anos", *anos_disponiveis], key="ano_clientes",
-    )
-    pedidos_clientes, _, _ = filtrar_por_ano(entregues, ano_clientes, minimo, maximo)
-    if pedidos_clientes.empty:
-        st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
-    else:
-        ids = pedidos_clientes["id_pedido"]
-        mostrar_clientes(
-            pedidos_clientes,
-            todos_pagamentos.loc[todos_pagamentos["id_pedido"].isin(ids)],
-        )
+    with entrega:
+        mostrar_entregas(pedidos)
+    with clientes:
+        mostrar_clientes(pedidos, todos_pagamentos.loc[todos_pagamentos["id_pedido"].isin(ids)])
 
 with st.expander("Fonte e critérios dos indicadores"):
     st.markdown(
