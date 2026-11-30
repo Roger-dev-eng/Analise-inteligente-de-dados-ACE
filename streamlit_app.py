@@ -95,7 +95,7 @@ def mostrar_sazonalidade(pedidos, inicio, fim):
     st.subheader("Demanda perto de datas comemorativas")
     festa = st.selectbox("Data comemorativa", list(datas_comemorativas(inicio.year)))
     janelas = []
-    for ano in range(inicio.year, fim.year + 1):
+    for ano in range(max(inicio.year, 2017), fim.year + 1):
         dia = datas_comemorativas(ano)[festa]
         primeiro, ultimo = dia - timedelta(days=14), dia + timedelta(days=7)
         if inicio <= primeiro and ultimo <= fim:
