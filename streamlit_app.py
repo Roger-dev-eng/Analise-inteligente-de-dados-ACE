@@ -91,10 +91,22 @@ def datas_comemorativas(ano):
     }
 
 
+def filtrar_por_ano(pedidos, ano, minimo, maximo):
+    inicio, fim = minimo, maximo
+    if ano != "Todos os anos":
+        inicio = max(minimo, date(int(ano), 1, 1))
+        fim = min(maximo, date(int(ano), 12, 31))
+    filtrados = pedidos.loc[
+        pedidos["dia_compra"].between(pd.Timestamp(inicio), pd.Timestamp(fim))
+    ]
+    return filtrados, inicio, fim
+
+
 def mostrar_sazonalidade(pedidos, inicio, fim):
     st.subheader("Demanda perto de datas comemorativas")
     festa = st.selectbox("Data comemorativa", list(datas_comemorativas(inicio.year)))
     janelas = []
+    janelas_incompletas = []
     for ano in range(max(inicio.year, 2017), fim.year + 1):
         dia = datas_comemorativas(ano)[festa]
         primeiro, ultimo = dia - timedelta(days=14), dia + timedelta(days=7)
@@ -105,9 +117,14 @@ def mostrar_sazonalidade(pedidos, inicio, fim):
                 "dia_relativo": (dias - pd.Timestamp(dia)).days,
                 "pedidos": volume.to_numpy(), "ano": str(ano),
             }))
+        else:
+            janelas_incompletas.append(ano)
     if not janelas:
         st.info("Os dados deste recorte não cobrem a janela completa da data comemorativa.")
         return
+    if janelas_incompletas:
+        anos = ", ".join(map(str, janelas_incompletas))
+        st.caption(f"Janela completa não disponível para: {anos}.")
     dados = pd.concat(janelas, ignore_index=True)
     linha = alt.Chart(dados).mark_line(point=True).encode(
         x=alt.X("dia_relativo:Q", title="Dias em relação à data comemorativa", axis=alt.Axis(tickMinStep=1)),
@@ -270,34 +287,58 @@ entregues = todos_pedidos.loc[todos_pedidos["status_pedido"].eq("delivered")]
 minimo = entregues["dia_compra"].min().date()
 maximo = entregues["dia_compra"].max().date()
 anos_disponiveis = sorted(entregues["dia_compra"].dt.year.dropna().unique().astype(int))
+anos_sazonalidade = [ano for ano in (2017, 2018) if ano in anos_disponiveis]
 ufs_disponiveis = sorted(entregues["uf_cliente"].dropna().unique())
-campo_ano, campo_uf = st.columns(2)
-with campo_ano:
-    ano = st.selectbox("Ano da compra", ["Todos os anos", *anos_disponiveis])
-with campo_uf:
-    ufs = st.multiselect("UF do cliente", ufs_disponiveis, placeholder="Todas as UFs")
-inicio, fim = minimo, maximo
-if ano != "Todos os anos":
-    inicio = max(minimo, date(int(ano), 1, 1))
-    fim = min(maximo, date(int(ano), 12, 31))
-pedidos = entregues.loc[entregues["dia_compra"].between(pd.Timestamp(inicio), pd.Timestamp(fim))]
+ufs = st.multiselect("UF do cliente", ufs_disponiveis, placeholder="Todas as UFs")
 if ufs:
-    pedidos = pedidos.loc[pedidos["uf_cliente"].isin(ufs)]
-if pedidos.empty:
-    st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
-else:
-    ids = pedidos["id_pedido"]
-    vendas, produtos, entrega, clientes = st.tabs([
-        "Vendas e sazonalidade", "Produtos", "Entregas e satisfação", "Clientes e pagamentos",
-    ])
-    with vendas:
-        mostrar_vendas(pedidos, inicio, fim)
-    with produtos:
+    entregues = entregues.loc[entregues["uf_cliente"].isin(ufs)]
+vendas, produtos, entrega, clientes = st.tabs([
+    "Vendas e sazonalidade", "Produtos", "Entregas e satisfação", "Clientes e pagamentos",
+])
+with vendas:
+    ano_vendas = st.selectbox(
+        "Ano da compra", ["Todos os anos", *anos_sazonalidade], key="ano_vendas",
+    )
+    minimo_sazonalidade = max(minimo, date(2017, 1, 1))
+    pedidos_vendas, inicio_vendas, fim_vendas = filtrar_por_ano(
+        entregues, ano_vendas, minimo_sazonalidade, maximo,
+    )
+    if pedidos_vendas.empty:
+        st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
+    else:
+        mostrar_vendas(pedidos_vendas, inicio_vendas, fim_vendas)
+with produtos:
+    ano_produtos = st.selectbox(
+        "Ano da compra", ["Todos os anos", *anos_disponiveis], key="ano_produtos",
+    )
+    pedidos_produtos, _, _ = filtrar_por_ano(entregues, ano_produtos, minimo, maximo)
+    if pedidos_produtos.empty:
+        st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
+    else:
+        ids = pedidos_produtos["id_pedido"]
         mostrar_produtos(todos_itens.loc[todos_itens["id_pedido"].isin(ids)])
-    with entrega:
-        mostrar_entregas(pedidos)
-    with clientes:
-        mostrar_clientes(pedidos, todos_pagamentos.loc[todos_pagamentos["id_pedido"].isin(ids)])
+with entrega:
+    ano_entregas = st.selectbox(
+        "Ano da compra", ["Todos os anos", *anos_disponiveis], key="ano_entregas",
+    )
+    pedidos_entregas, _, _ = filtrar_por_ano(entregues, ano_entregas, minimo, maximo)
+    if pedidos_entregas.empty:
+        st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
+    else:
+        mostrar_entregas(pedidos_entregas)
+with clientes:
+    ano_clientes = st.selectbox(
+        "Ano da compra", ["Todos os anos", *anos_disponiveis], key="ano_clientes",
+    )
+    pedidos_clientes, _, _ = filtrar_por_ano(entregues, ano_clientes, minimo, maximo)
+    if pedidos_clientes.empty:
+        st.info("Nenhum pedido entregue corresponde aos filtros selecionados.")
+    else:
+        ids = pedidos_clientes["id_pedido"]
+        mostrar_clientes(
+            pedidos_clientes,
+            todos_pagamentos.loc[todos_pagamentos["id_pedido"].isin(ids)],
+        )
 
 with st.expander("Fonte e critérios dos indicadores"):
     st.markdown(
